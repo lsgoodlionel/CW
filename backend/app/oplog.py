@@ -87,6 +87,9 @@ def classify(method: str, path: str) -> tuple[str, str, str] | None:
 # 路径 → (模型名, 固定id或None) 用于抓取「修改前」快照
 _ENTITY_RULES: list[tuple[str, str, int | None]] = [
     (r"^/api/vouchers/(\d+)$", "Voucher", None),
+    (r"^/api/expense/claims/(\d+)$", "ExpenseClaim", None),
+    (r"^/api/expense/applications/(\d+)$", "ExpenseApplication", None),
+    (r"^/api/tax/filings/(\d+)$", "TaxFiling", None),
     (r"^/api/accounts/subaccounts/(\d+)$", "SubAccount", None),
     (r"^/api/accounts/(\d+)$", "Account", None),
     (r"^/api/customers/(\d+)$", "Customer", None),
@@ -120,6 +123,17 @@ def _snapshot(obj) -> dict:
             out[k] = "***"
             continue
         out[k] = _jsonable(getattr(obj, k))
+    if isinstance(obj, models.Voucher):
+        out["entries"] = [{
+            "summary": e.summary, "account_id": e.account_id,
+            "sub_account": e.sub_account, "debit": float(e.debit), "credit": float(e.credit),
+        } for e in obj.entries]
+    if isinstance(obj, (models.ExpenseClaim, models.ExpenseApplication)):
+        out["items"] = [{
+            "category": item.category, "account_id": item.account_id,
+            "sub_account": item.sub_account, "amount": float(item.amount),
+            "note": item.note,
+        } for item in obj.items]
     return out
 
 
@@ -167,7 +181,9 @@ async def _parse_body(request: Request, method: str) -> tuple[str, dict | None]:
     summary = ""
     for key in ("note", "name", "voucher_no", "voucher_date"):
         if data.get(key):
-            summary = f"{key}={data[key]}"[:180]
+            label = {"note": "备注", "name": "名称", "voucher_no": "凭证号",
+                     "voucher_date": "凭证日期"}[key]
+            summary = f"{label}：{data[key]}"[:180]
             break
     redacted = {k: ("***" if any(s in k.lower() for s in _REDACT) else v)
                 for k, v in data.items()}
@@ -175,21 +191,37 @@ async def _parse_body(request: Request, method: str) -> tuple[str, dict | None]:
 
 
 def _build_detail(method: str, before: dict | None, submitted: dict | None) -> str:
-    """组装变更详情:提交内容 + 修改前后差异。"""
+    """组装变更详情:更新仅保留实际变化字段。"""
+    def normalized(value):
+        if isinstance(value, dict):
+            return {k: normalized(v) for k, v in value.items() if k not in ("id", "line_no")}
+        if isinstance(value, list):
+            return [normalized(v) for v in value]
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return str(round(float(value), 2))
+        if isinstance(value, str):
+            try:
+                return str(round(float(value), 2))
+            except ValueError:
+                return value
+        return value
+
     detail: dict = {}
     if method == "DELETE" and before:
         detail["删除前"] = before
-    elif before is not None and submitted:
+    elif method in ("PUT", "PATCH") and before is not None and submitted:
         # 更新:逐字段对比生成差异
         changes = {}
         for k, new_val in submitted.items():
-            if k in before and before.get(k) != new_val:
+            if k in before and normalized(before.get(k)) != normalized(new_val):
                 changes[k] = {"改前": before.get(k), "改后": new_val}
         if changes:
             detail["变更"] = changes
-        detail["提交内容"] = submitted
-    elif submitted:
-        detail["提交内容"] = submitted
+    elif method == "POST" and submitted:
+        meaningful = {k: v for k, v in submitted.items()
+                      if v not in (None, "", [], {})}
+        if meaningful:
+            detail["新建"] = meaningful
     if not detail:
         return ""
     try:
@@ -219,6 +251,12 @@ class OperationLogMiddleware(BaseHTTPMiddleware):
         detail = ""
         if response.status_code < 400:
             detail = _build_detail(method, before, submitted)
+            if method in ("PUT", "PATCH"):
+                changes = json.loads(detail).get("变更", {}) if detail else {}
+                labels = {"note": "备注", "reason": "事由", "name": "名称",
+                          "entries": "凭证分录", "items": "费用明细",
+                          "required_attachment_kinds": "所需附件"}
+                summary = ("修改了" + "、".join(labels.get(key, "业务字段") for key in changes)) if changes else ""
 
         duration_ms = int((time.perf_counter() - start) * 1000)
         atype, label, entity_id = rule

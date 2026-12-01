@@ -657,6 +657,28 @@ class ContractVoucherLink(Base, TenantMixin):
     voucher: Mapped["Voucher"] = relationship()
 
 
+class ArchiveExportRecord(Base, TenantMixin):
+    """不可变的账簿归档导出记录，可凭档案编号检索和重新下载。"""
+    __tablename__ = "archive_export_records"
+    __table_args__ = (UniqueConstraint("tenant_id", "archive_no", name="uq_archive_tenant_no"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    archive_no: Mapped[str] = mapped_column(String(60), index=True, default="")
+    fonds_no: Mapped[str] = mapped_column(String(60))
+    catalog_no: Mapped[str] = mapped_column(String(60))
+    case_no: Mapped[str] = mapped_column(String(60))
+    period: Mapped[str] = mapped_column(String(100))
+    mode: Mapped[str] = mapped_column(String(20))
+    ledger_type: Mapped[str] = mapped_column(String(40))
+    voucher_count: Mapped[int] = mapped_column(Integer, default=0)
+    attachment_count: Mapped[int] = mapped_column(Integer, default=0)
+    manifest_json: Mapped[str] = mapped_column(Text, default="[]")
+    stored_path: Mapped[str] = mapped_column(Text)
+    sha256: Mapped[str] = mapped_column(String(64))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
 class TaxFiling(Base, TenantMixin):
     """税务申报记录:记录各税种(国税/自然人)申报结果与缴纳情况。"""
     __tablename__ = "tax_filings"

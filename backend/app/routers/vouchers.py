@@ -1,5 +1,6 @@
 """记账凭证 API:CRUD + 借贷平衡校验。"""
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -459,7 +460,7 @@ def reverse_voucher(
     if origin is None:
         raise HTTPException(status_code=404, detail="凭证不存在")
 
-    vdate = reverse_date or origin.voucher_date
+    vdate = reverse_date or datetime.now(ZoneInfo("Asia/Shanghai")).date()
     reversal = models.Voucher(
         voucher_no=_next_voucher_no(db, vdate),
         voucher_date=vdate,

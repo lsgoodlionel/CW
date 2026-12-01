@@ -154,12 +154,12 @@ export default function Expense() {
         <Space wrap>
           {(r.status === 'draft' || r.status === 'rejected') && <>
             <a onClick={() => openEdit(r)}>编辑</a>
-            <a onClick={() => copyNew(r)}>复制新建</a>
             <a onClick={() => submit(r.id)}>提交</a>
             <Popconfirm title="删除该报销单?" onConfirm={() => remove(r.id)}>
               <a style={{ color: '#cf1322' }}>删除</a>
             </Popconfirm>
           </>}
+          <a onClick={() => copyNew(r)}>复制新建</a>
           {r.status === 'approved' && <a onClick={() => makeVoucher(r.id)}>生成凭证</a>}
           {r.status === 'paid' && (
             <Popconfirm title="重新生成审批记录单并挂到凭证附件?" onConfirm={() => regenDoc(r.id)}>
