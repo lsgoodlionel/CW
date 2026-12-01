@@ -74,19 +74,23 @@ const opts = (m: Record<string, string>) => Object.entries(m).map(([value, label
 
 export default function Tax() {
   const [meta, setMeta] = useState<Meta | null>(null)
+  const [activeTab, setActiveTab] = useState('filings')
+  const [filingsRevision, setFilingsRevision] = useState(0)
   useEffect(() => { http.get<Meta>('/tax/meta').then((r) => setMeta(r.data)) }, [])
   if (!meta) return null
   return (
     <div className="content-card">
-      <Tabs items={[
-        { key: 'filings', label: '税务申报记录', children: <Filings meta={meta} /> },
-        { key: 'report', label: '应纳税报表', children: <TaxReports /> },
+      <Tabs activeKey={activeTab} onChange={setActiveTab} items={[
+        { key: 'filings', label: '税务申报记录', children: <Filings meta={meta} revision={filingsRevision} /> },
+        { key: 'report', label: '应纳税报表', children: <TaxReports onCreated={() => {
+          setFilingsRevision((value) => value + 1); setActiveTab('filings')
+        }} /> },
       ]} />
     </div>
   )
 }
 
-function Filings({ meta }: { meta: Meta }) {
+function Filings({ meta, revision }: { meta: Meta; revision: number }) {
   const [rows, setRows] = useState<TaxFiling[]>([])
   const [statusFilter, setStatusFilter] = useState(new URLSearchParams(window.location.search).get('status') || 'all')
   const [loading, setLoading] = useState(false)
@@ -104,7 +108,7 @@ function Filings({ meta }: { meta: Meta }) {
     http.get<TaxFiling[]>('/tax/filings').then((r) => setRows(r.data)).finally(() => setLoading(false))
     http.get<TaxAudit>('/tax/audit').then((r) => setAudit(r.data))
   }, [])
-  useEffect(() => { load() }, [load])
+  useEffect(() => { load() }, [load, revision])
 
   const openEdit = (f: TaxFiling | null) => {
     setEditing(f); setDraftId(null); form.resetFields()
@@ -358,7 +362,7 @@ function ReportCheckPanel({ checks, isAnnual }: { checks: ReportChecks; isAnnual
 
 interface VatRow { item: string; amount: number; note: string }
 
-function TaxReports() {
+function TaxReports({ onCreated }: { onCreated: () => void }) {
   const now = dayjs()
   const [reportType, setReportType] = useState<'quarterly' | 'annual' | 'vat'>('quarterly')
   const [year, setYear] = useState<number>(now.year())
@@ -392,6 +396,19 @@ function TaxReports() {
     else url = `/api/tax/report/cit-quarterly?year=${year}&quarter=${quarter}`
     window.open(withToken(url), '_blank')
   }
+  const createPending = async () => {
+    try {
+      const r = await http.post<TaxFiling>('/tax/filings/from-report', {
+        report_type: reportType, year, quarter: isAnnual ? null : quarter,
+        rate: isVat ? vatRate : null,
+      })
+      message.success(`已生成 ${r.data.period} 待申报记录，请核对后申报`)
+      onCreated()
+    } catch (error: unknown) {
+      const detail = (error as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+      if (detail) message.warning(detail)
+    }
+  }
 
   const quarterlyCols = [
     { title: '行次', dataIndex: 'line_no', width: 60 },
@@ -418,7 +435,10 @@ function TaxReports() {
 
   return (
     <Card size="small" title={title}
-      extra={<Button type="primary" icon={<DownloadOutlined />} onClick={download}>导出 Excel</Button>}>
+      extra={<Space>
+        <Button onClick={createPending}>生成所属期待申报记录</Button>
+        <Button type="primary" icon={<DownloadOutlined />} onClick={download}>导出 Excel</Button>
+      </Space>}>
       <Space style={{ marginBottom: 12 }} wrap>
         <Segmented value={reportType} onChange={(v) => setReportType(v as 'quarterly' | 'annual' | 'vat')}
           options={[{ label: '企税季度预缴(A200000)', value: 'quarterly' },

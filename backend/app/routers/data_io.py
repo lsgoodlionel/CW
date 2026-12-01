@@ -24,12 +24,12 @@ from ..schemas_read import DataImportOut
 
 router = APIRouter(prefix="/api/data", tags=["data"])
 
-EXPORT_VERSION = 22
+EXPORT_VERSION = 23
 # 1-7 见历史;8:用户/角色/权限;9:费用申请 + 附件多归属(扁平附件表)
 # 10:企业信息导出全部字段;11:合同管理 + 税务申报记录(含其附件归属)
 # 21:多租户——导出租户与成员关系,并在租户上下文下按租户作用域导出
 # 22:凭证 required_attachment_kinds(必需附件类型)纳入备份;租户订阅字段(plan 等)可选携带
-SUPPORTED_VERSIONS = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}
+SUPPORTED_VERSIONS = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23}
 
 
 def _json_safe(v):
@@ -353,6 +353,24 @@ def build_backup_zip(db: Session) -> bytes:
         if src.exists():
             file_map.append((arc_name, src))
 
+    payload["archive_exports"] = []
+    for record in db.scalars(select(models.ArchiveExportRecord).order_by(models.ArchiveExportRecord.id)).all():
+        src = Path(record.stored_path)
+        if not src.is_file():
+            raise FileNotFoundError(f"归档包缺失：{record.archive_no}")
+        arc_name = f"archives/{record.archive_no}.zip"
+        payload["archive_exports"].append({
+            "archive_no": record.archive_no, "fonds_no": record.fonds_no,
+            "catalog_no": record.catalog_no, "case_no": record.case_no,
+            "period": record.period, "mode": record.mode,
+            "ledger_type": record.ledger_type, "voucher_count": record.voucher_count,
+            "attachment_count": record.attachment_count,
+            "manifest_json": record.manifest_json, "sha256": record.sha256,
+            "size_bytes": record.size_bytes, "archive_name": arc_name,
+            "tenant_id": record.tenant_id,
+        })
+        file_map.append((arc_name, src))
+
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("data.json", json.dumps(payload, ensure_ascii=False, indent=2))
@@ -452,6 +470,7 @@ def _restore(db: Session, zf: zipfile.ZipFile, payload: dict) -> dict:
     db.execute(delete(models.ExpenseClaim))
     db.execute(delete(models.ExpenseApplication))
     db.execute(delete(models.Voucher))
+    db.execute(delete(models.ArchiveExportRecord))
     db.execute(delete(models.Contract))
     db.execute(delete(models.TaxFiling))
     db.execute(delete(models.TaxAdjustment))
@@ -1013,6 +1032,29 @@ def _restore(db: Session, zf: zipfile.ZipFile, payload: dict) -> dict:
             stored_path=str(stored), mime_type=att.get("mime_type", ""),
             size_bytes=att.get("size_bytes", 0)))
         attachment_count += 1
+
+    # 归档包与编号须一并恢复，确保档案编号可反查原始导出内容。
+    import hashlib
+    for entry in payload.get("archive_exports", []):
+        member = _find_member(zf, entry["archive_name"])
+        if member is None:
+            raise ValueError(f"归档包备份缺失：{entry['archive_no']}")
+        content = zf.read(member)
+        if hashlib.sha256(content).hexdigest() != entry["sha256"]:
+            raise ValueError(f"归档包备份校验失败：{entry['archive_no']}")
+        tenant_id = scope_tid or entry.get("tenant_id", 1)
+        archive_dir = upload_root / "archives" / str(tenant_id)
+        archive_dir.mkdir(parents=True, exist_ok=True)
+        stored = archive_dir / f"{entry['archive_no']}.zip"
+        stored.write_bytes(content)
+        db.add(models.ArchiveExportRecord(
+            tenant_id=tenant_id, archive_no=entry["archive_no"],
+            fonds_no=entry["fonds_no"], catalog_no=entry["catalog_no"],
+            case_no=entry["case_no"], period=entry["period"], mode=entry["mode"],
+            ledger_type=entry["ledger_type"], voucher_count=entry["voucher_count"],
+            attachment_count=entry["attachment_count"],
+            manifest_json=entry["manifest_json"], stored_path=str(stored),
+            sha256=entry["sha256"], size_bytes=len(content)))
 
     # 显式 id 插入 Tenant 后同步 Postgres 自增序列,避免后续新建租户主键冲突
     if scope_tid is None and db.get_bind().dialect.name == "postgresql":

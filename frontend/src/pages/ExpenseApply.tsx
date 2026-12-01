@@ -211,7 +211,7 @@ export default function ExpenseApply() {
                     </Form.Item>
                     <Form.Item name={[field.name, 'amount']} style={{ marginBottom: 0 }}
                       rules={[{ required: true, message: '金额' }]}>
-                      <InputNumber min={0} precision={2} placeholder="预计金额" style={{ width: 120 }} />
+                      <InputNumber precision={2} placeholder="预计金额(退款填负数)" style={{ width: 150 }} />
                     </Form.Item>
                     <Form.Item name={[field.name, 'note']} style={{ marginBottom: 0 }}>
                       <Input placeholder="备注" style={{ width: 120 }} />

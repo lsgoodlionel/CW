@@ -65,14 +65,14 @@ def _source_attachments(db, vouchers):
 def _subject_folder(voucher, folder_names):
     """按凭证分录确定归档业务科目,避免非费用凭证被笼统归为未分类。"""
     entries = [entry for entry in voucher.entries if entry.account]
-    expense = [entry for entry in entries if entry.debit > 0 and
+    expense = [entry for entry in entries if entry.debit != entry.credit and
                entry.account.direction == "debit" and
                entry.account.category in ("cost", "profit")]
     if expense:
-        chosen = max(expense, key=lambda entry: entry.debit)
+        chosen = max(expense, key=lambda entry: abs(entry.debit - entry.credit))
         group = "费用科目"
-        reason = ("多个费用或成本科目，按最大借方金额归档" if len(expense) > 1
-                  else "按费用或成本科目借方分录归档")
+        reason = ("多个费用或成本科目，按净发生额绝对值最大者归档" if len(expense) > 1
+                  else "按费用或成本科目分录归档")
     else:
         non_cash = [entry for entry in entries if entry.account.code not in ("1001", "1002", "1012")]
         debit = [entry for entry in non_cash if entry.debit > 0]
@@ -84,11 +84,13 @@ def _subject_folder(voucher, folder_names):
         reason = ("无费用或成本借方分录，按主要业务科目归档" if chosen else
                   "凭证没有可用科目分录，请核对凭证")
     if chosen is None:
-        return "附件/待核对", reason
+        return "待核对", reason
     account = chosen.account
     name = folder_names.get(account.code) or f"{account.code} {account.name}"
     parts = [_safe(part) for part in name.split("/") if part.strip()][:4]
-    return f"附件/{group}/" + "/".join(parts or [f"{account.code} {_safe(account.name)}"]), reason
+    if parts and not parts[-1].startswith(account.code):
+        parts[-1] = _safe(f"{account.code} {parts[-1]}")
+    return f"{group}/" + "/".join(parts or [f"{account.code} {_safe(account.name)}"]), reason
 
 
 def make_manifest(db, period, mode: str, account_code=None, folder_names=None):
@@ -106,9 +108,10 @@ def make_manifest(db, period, mode: str, account_code=None, folder_names=None):
                                  models.Account.code == account_code).exists())
     vouchers = db.scalars(stmt.order_by(models.Voucher.voucher_date, models.Voucher.voucher_no)).all()
     related, by_source = _source_attachments(db, vouchers)
-    volume_size = 100
-    volumes = [vouchers[i:i+volume_size] for i in range(0, len(vouchers), volume_size)] or [[]]
     items = [
+        {"path": "凭证封面.pdf", "type": "总封面", "voucher_id": None,
+         "voucher_no": "", "date": "", "description": "本次归档全部凭证及附件",
+         "source": "系统生成", "attachment_id": None},
         {"path": "账簿/会计账簿.xlsx", "type": "账簿", "voucher_id": None,
          "voucher_no": "", "date": "", "description": period.label, "source": "系统生成", "attachment_id": None},
         {"path": "清单/凭证与附件清单.csv", "type": "清单", "voucher_id": None,
@@ -116,50 +119,51 @@ def make_manifest(db, period, mode: str, account_code=None, folder_names=None):
         {"path": "清单/归档目录.json", "type": "清单", "voucher_id": None,
          "voucher_no": "", "date": "", "description": "目录结构", "source": "系统生成", "attachment_id": None},
     ]
-    for index, volume in enumerate(volumes, 1):
-        items.append({"path": f"凭证/第{index:03d}册_封面与凭证.pdf", "type": "凭证册",
-                      "volume_index": index,
-                      "voucher_id": None, "voucher_no": "", "date": "",
-                      "description": f"第 {index} 册 / 共 {len(volumes)} 册，{len(volume)} 张凭证",
-                      "source": "系统生成", "attachment_id": None})
     used = set()
+    grouped = {}
     for v in vouchers:
+        folder, reason = (_subject_folder(v, folder_names) if mode == "subject" else
+                          (f"发生日期/{v.voucher_date:%Y-%m}", "按凭证发生日期归档"))
+        grouped.setdefault(folder, []).append((v, reason))
+    for folder, members in sorted(grouped.items()):
+        items.append({"path": f"凭证及附件/{folder}/子封面.pdf", "type": "子封面",
+                      "group": folder, "voucher_id": None, "voucher_no": "", "date": "",
+                      "description": folder, "source": "系统生成", "attachment_id": None})
+        for v, classification_reason in members:
+            _append_voucher_items(items, used, v, folder, classification_reason,
+                                  related, by_source)
+    return vouchers, items
+
+
+def _append_voucher_items(items, used, v, folder, classification_reason, related, by_source):
         stem = _safe(f"{v.voucher_date:%Y%m%d}_{v.voucher_no}_{v.id}")
-        voucher_dir = f"凭证/{v.voucher_date:%Y-%m}/{stem}"
+        voucher_dir = f"凭证及附件/{folder}/{stem}"
         doc_path = f"{voucher_dir}/{stem}.pdf"
         items.append({"path": doc_path, "type": "凭证", "voucher_id": v.id,
                       "voucher_no": v.voucher_no, "date": v.voucher_date.isoformat(),
                       "description": v.note, "source": "本凭证", "attachment_id": None})
         used.add(doc_path)
         seen = set()
-        subject_folder, classification_reason = _subject_folder(v, folder_names)
         for source, source_id in related[v.id]:
             for a in by_source.get(source_id, []):
                 if a.id in seen:
                     continue
                 seen.add(a.id)
-                if mode == "date":
-                    folder = f"附件/发生日期/{v.voucher_date:%Y/%m}/{stem}"
-                    reason = "按凭证发生日期归档"
-                else:
-                    folder = subject_folder
-                    reason = classification_reason
                 ext = Path(a.original_name).suffix.lower()
                 ext = ext if re.fullmatch(r"\.[a-z0-9]{1,10}", ext) else ""
                 kind_label = KIND_LABELS.get(a.kind, "其他附件")
                 filename = _safe(f"{v.voucher_date:%Y%m%d}_{v.voucher_no}_{kind_label}_{a.id}") + ext
-                path = f"{folder}/{filename}"
+                path = f"{voucher_dir}/{filename}"
                 if path in used:
-                    path = f"{folder}/{a.id}_{filename}"
+                    path = f"{voucher_dir}/{a.id}_{filename}"
                 used.add(path)
                 items.append({"path": path, "type": "附件", "voucher_id": v.id,
                               "voucher_no": v.voucher_no, "date": v.voucher_date.isoformat(),
                               "description": a.original_name, "source": source,
                               "attachment_id": a.id, "kind": kind_label,
-                              "classification_reason": reason,
+                              "classification_reason": classification_reason,
                               "mime_type": a.mime_type,
                               "stored_path": a.stored_path})
-    return vouchers, items
 
 
 def _public_items(items):
@@ -185,7 +189,7 @@ def _attachment_bytes(item):
     return path.read_bytes()
 
 
-def item_content(db, period, ledger_type, vouchers, items, item, account_code=None):
+def item_content(db, period, ledger_type, vouchers, items, item, account_code=None, archive_meta=None):
     """返回某一清单文件的实际内容;在线预览与 ZIP 取同一来源。"""
     kind = item["type"]
     if kind == "账簿":
@@ -193,18 +197,24 @@ def item_content(db, period, ledger_type, vouchers, items, item, account_code=No
     if kind == "清单":
         return (_manifest_csv(items) if item["path"].endswith(".csv") else
                 json.dumps(_public_items(items), ensure_ascii=False, indent=2).encode("utf-8"))
-    if kind == "凭证册":
-        volume_size = 100
-        volumes = [vouchers[i:i+volume_size] for i in range(0, len(vouchers), volume_size)] or [[]]
-        index = item["volume_index"]
+    if kind in ("总封面", "子封面"):
+        selected = (vouchers if kind == "总封面" else
+                    [v for v in vouchers if any(i["voucher_id"] == v.id and
+                     i["path"].startswith(f"凭证及附件/{item['group']}/") and
+                     i["type"] == "凭证" for i in items)])
+        selected_ids = {v.id for v in selected}
+        attachments = [i for i in items if i["type"] == "附件" and i["voucher_id"] in selected_ids]
         company = db.scalar(select(models.CompanyInfo))
-        return build_vouchers_pdf(db, volumes[index-1], company.name if company else "", index, len(volumes))
+        return build_cover_pdf(selected, attachments, company.name if company else "",
+                               item.get("group", "本次归档"), archive_meta)
     if kind == "凭证":
         voucher = next((voucher for voucher in vouchers if voucher.id == item["voucher_id"]), None)
         if voucher is None:
             raise ValueError("凭证不在归档清单中")
         company = db.scalar(select(models.CompanyInfo))
-        return build_vouchers_pdf(db, [voucher], company.name if company else "")
+        attachments = [i for i in items if i["type"] == "附件" and i["voucher_id"] == voucher.id]
+        return build_vouchers_pdf(db, [voucher], company.name if company else "",
+                                  include_cover=False, attachment_count=len(attachments))
     if kind == "附件":
         return _attachment_bytes(item)
     raise ValueError("未知归档文件类型")
@@ -214,7 +224,43 @@ def _paragraph(text, style):
     return Paragraph(escape(str(text or "")), style)
 
 
-def build_vouchers_pdf(db, vouchers, company_name="", volume_no=1, volume_count=1):
+def build_cover_pdf(vouchers, attachments, company_name, label, archive_meta=None):
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=16*mm, rightMargin=16*mm,
+                            topMargin=18*mm, bottomMargin=18*mm, title="会计凭证封面")
+    normal = ParagraphStyle("cover-normal", fontName=FONT, fontSize=10, leading=16)
+    title = ParagraphStyle("cover-title", parent=normal, fontSize=20, leading=28, alignment=1)
+    meta = archive_meta or {}
+    kinds = {}
+    sources = {}
+    for attachment in attachments:
+        kinds[attachment.get("kind", "其他")] = kinds.get(attachment.get("kind", "其他"), 0) + 1
+        sources[attachment["source"]] = sources.get(attachment["source"], 0) + 1
+    summary = "、".join(f"{name}{count}件" for name, count in sorted(kinds.items())) or "无"
+    origin = "、".join(f"{name}{count}件" for name, count in sorted(sources.items())) or "无"
+    rows = [
+        ("单位名称", company_name), ("归档范围", label),
+        ("日期范围", f"{min(v.voucher_date for v in vouchers)} 至 {max(v.voucher_date for v in vouchers)}" if vouchers else "本期无凭证"),
+        ("凭证号数", f"{vouchers[0].voucher_no} 至 {vouchers[-1].voucher_no}" if vouchers else "无"),
+        ("凭证与附件", f"凭证 {len(vouchers)} 张；电子附件 {len(attachments)} 件"),
+        ("附件类型", summary), ("附件来源", origin),
+        ("全宗号", meta.get("fonds_no", "待归档")),
+        ("目录号", meta.get("catalog_no", "待归档")),
+        ("案卷号", meta.get("case_no", "待归档")),
+        ("档案编号", meta.get("archive_no", "待归档")),
+        ("签署", "会计：________　复核：________　装订人：________"),
+        ("装订日期", "______年______月______日"),
+    ]
+    table = Table([[_paragraph(k, normal), _paragraph(v, normal)] for k, v in rows],
+                  colWidths=[42*mm, 132*mm], rowHeights=15*mm)
+    table.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), .5, colors.HexColor("#7d8790")),
+                               ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
+    doc.build([_paragraph("会计凭证封面", title), Spacer(1, 7*mm), table])
+    return buf.getvalue()
+
+
+def build_vouchers_pdf(db, vouchers, company_name="", volume_no=1, volume_count=1,
+                       include_cover=True, attachment_count=None):
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=16*mm, rightMargin=16*mm,
                             topMargin=18*mm, bottomMargin=18*mm, title="记账凭证与封面")
@@ -222,7 +268,7 @@ def build_vouchers_pdf(db, vouchers, company_name="", volume_no=1, volume_count=
     title = ParagraphStyle("title", parent=normal, fontSize=20, leading=28, alignment=1)
     company = db.scalar(select(models.CompanyInfo)) if db is not None else None
     body = []
-    if vouchers:
+    if vouchers and include_cover:
         cover_rows = [
             ("单位名称", company_name),
             ("日期范围", f"自 {vouchers[0].voucher_date} 至 {vouchers[-1].voucher_date}"),
@@ -260,7 +306,7 @@ def build_vouchers_pdf(db, vouchers, company_name="", volume_no=1, volume_count=
                                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#e8eff7")),
                                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
         body += [table, Spacer(1, 5*mm),
-                 _paragraph(f"所附电子原始凭证：{len(v.attachments)} 份　纸质原始凭证：____ 张", normal),
+                 _paragraph(f"所附电子原始凭证：{attachment_count if attachment_count is not None else len(v.attachments)} 份　纸质原始凭证：____ 张", normal),
                  _paragraph(f"摘要：{v.note}", normal),
                  _paragraph(f"填制：{company.recorder if company else '____________'}　稽核：{company.auditor if company else '____________'}　记账：{company.bookkeeper if company else '____________'}", normal),
                  _paragraph(f"会计主管：{company.accountant if company else '____________'}　出纳（收付款凭证）：____________", normal)]
@@ -276,10 +322,12 @@ def build_vouchers_pdf(db, vouchers, company_name="", volume_no=1, volume_count=
     return buf.getvalue()
 
 
-def build_archive(db, period, ledger_type, mode, account_code=None, folder_names=None):
-    vouchers, items = make_manifest(db, period, mode, account_code, folder_names)
+def build_archive(db, period, ledger_type, mode, account_code=None, folder_names=None,
+                  archive_meta=None, manifest=None):
+    vouchers, items = manifest or make_manifest(db, period, mode, account_code, folder_names)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for item in items:
-            zf.writestr(item["path"], item_content(db, period, ledger_type, vouchers, items, item, account_code))
+            zf.writestr(item["path"], item_content(db, period, ledger_type, vouchers, items,
+                                                   item, account_code, archive_meta))
     return buf.getvalue()

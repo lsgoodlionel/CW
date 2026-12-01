@@ -67,7 +67,7 @@ def test_archive_and_print():
             assert any(i["type"] == "附件" and "6602" in i["path"] for i in items)
             attachment_item = next(i for i in items if i["type"] == "附件")
             assert "发票" in attachment_item["path"] and "invoice" not in attachment_item["path"]
-            assert attachment_item["classification_reason"] == "按费用或成本科目借方分录归档"
+            assert attachment_item["classification_reason"] == "按费用或成本科目分录归档"
             data = ledger_archive.build_archive(db, period, "all", "subject")
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 names = set(zf.namelist())
@@ -75,7 +75,10 @@ def test_archive_and_print():
                 assert zf.read(attachment_item["path"]) == b"test invoice"
                 assert zf.read(attachment_item["path"]) == ledger_archive.item_content(
                     db, period, "all", vouchers, items, attachment_item)
-                assert zf.read("凭证/第001册_封面与凭证.pdf").startswith(b"%PDF")
+                assert zf.read("凭证封面.pdf").startswith(b"%PDF")
+                assert len([name for name in names if name.endswith("子封面.pdf")]) == 1
+                voucher_index = next(i for i, name in enumerate(zf.namelist()) if name.endswith(f"_{posted.id}.pdf"))
+                assert zf.namelist()[voucher_index + 1] == attachment_item["path"]
                 assert zf.read("账簿/会计账簿.xlsx").startswith(b"PK")
                 wb = load_workbook(io.BytesIO(zf.read("账簿/会计账簿.xlsx")))
                 assert wb.sheetnames[0] == "封面"
@@ -84,7 +87,7 @@ def test_archive_and_print():
                                (sheet.title, sheet.page_setup.paperSize) for sheet in wb.worksheets]
                 html, mime = archive_preview.render_file("会计账簿.xlsx", zf.read("账簿/会计账簿.xlsx"))
                 assert mime.startswith("text/html") and "封面".encode() in html
-                pdf, mime = archive_preview.render_file("凭证.pdf", zf.read("凭证/第001册_封面与凭证.pdf"))
+                pdf, mime = archive_preview.render_file("凭证.pdf", zf.read("凭证封面.pdf"))
                 assert mime == "application/pdf" and pdf.startswith(b"%PDF")
             assert report_pdf.build_report_pdf(db, period).startswith(b"%PDF")
             assert report_pdf.build_report_pdf(db, period, "portrait").startswith(b"%PDF")
@@ -94,9 +97,9 @@ def test_archive_and_print():
                 SimpleNamespace(account=bank, debit=Decimal("0"), credit=Decimal("50")),
             ])
             folder, reason = ledger_archive._subject_folder(tax, {})
-            assert folder == "附件/非费用业务/2221 应交税费" and "无费用" in reason
+            assert folder == "非费用业务/2221 应交税费" and "无费用" in reason
             empty_folder, reason = ledger_archive._subject_folder(SimpleNamespace(entries=[]), {})
-            assert empty_folder == "附件/待核对" and "没有可用科目" in reason
+            assert empty_folder == "待核对" and "没有可用科目" in reason
             html, mime = archive_preview.render_file("说明.txt", b"<script>alert(1)</script>")
             assert mime.startswith("text/html") and b"&lt;script&gt;" in html and b"<script>alert" not in html
         finally:

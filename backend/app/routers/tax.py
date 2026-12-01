@@ -1,5 +1,8 @@
 """税务管理 API:税务申报记录(国税/自然人)CRUD + 附件 + 应纳税报表生成。"""
 from urllib.parse import quote
+from datetime import date
+from decimal import Decimal
+from pydantic import BaseModel, Field
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import StreamingResponse
@@ -85,6 +88,58 @@ def create_filing(payload: schemas.TaxFilingIn, db: Session = Depends(get_db),
     db.add(f)
     db.commit()
     return _load(db, f.id)
+
+
+class FilingFromReport(BaseModel):
+    report_type: str
+    year: int = Field(ge=2000, le=2100)
+    quarter: int | None = Field(default=None, ge=1, le=4)
+    rate: Decimal | None = None
+
+
+@router.post("/filings/from-report", response_model=schemas.TaxFilingOut, status_code=201)
+def create_filing_from_report(payload: FilingFromReport, db: Session = Depends(get_db)):
+    """从当前账套报表取数生成待申报记录；同税种同所属期只保留一条。"""
+    year, quarter = payload.year, payload.quarter
+    if payload.report_type not in ("quarterly", "annual", "vat"):
+        raise HTTPException(status_code=400, detail="未知应纳税报表")
+    if payload.report_type != "annual" and quarter is None:
+        raise HTTPException(status_code=400, detail="请选择季度")
+    if payload.report_type == "annual":
+        rows = {line: amount for line, _, _, amount, _ in tax_report.compute_annual_rows(db, year)}
+        tax_type, period = "cit", str(year)
+        start, end = date(year, 1, 1), date(year, 12, 31)
+        basis, amount = rows["28"], rows["38"]
+        origin = "企业所得税年度申报表 A100000"
+    elif payload.report_type == "quarterly":
+        rows = {line: amount for line, _, amount, _ in tax_report.compute_rows(db, year, quarter)}
+        previous = ({line: amount for line, _, amount, _ in tax_report.compute_rows(db, year, quarter - 1)}
+                    if quarter > 1 else {})
+        tax_type, period = "cit", f"{year}Q{quarter}"
+        start, end = date(year, (quarter - 1) * 3 + 1, 1), tax_report._quarter_end(year, quarter)
+        basis = rows["25"] - previous.get("25", Decimal("0"))
+        amount = rows["32"] - previous.get("32", Decimal("0"))
+        origin = "企业所得税季度预缴申报表 A200000"
+    else:
+        data = tax_report.compute_vat_small(db, year, quarter, payload.rate)
+        tax_type, period = "vat_surtax", f"{year}Q{quarter}"
+        start, end = date(year, (quarter - 1) * 3 + 1, 1), tax_report._quarter_end(year, quarter)
+        basis, amount = data["sales"], data["total"]
+        origin = "增值税及附加税费申报表"
+    existing = db.scalar(select(models.TaxFiling).where(
+        models.TaxFiling.tax_type == tax_type, models.TaxFiling.period == period,
+        models.TaxFiling.taxpayer_type == "enterprise"))
+    if existing:
+        raise HTTPException(status_code=409, detail="该税种和所属期已有申报记录，请在申报记录中核对或编辑")
+    filing = models.TaxFiling(
+        tax_type=tax_type, taxpayer_type="enterprise", period=period,
+        period_start=start, period_end=end, tax_basis=basis, tax_amount=amount,
+        paid_amount=Decimal("0"), status="pending", filed_date=None,
+        note=f"由{origin}自动生成；申报前请核对账务、优惠和实际申报口径。",
+    )
+    db.add(filing)
+    db.commit()
+    return _load(db, filing.id)
 
 
 @router.get("/filings/{fid}", response_model=schemas.TaxFilingOut)
