@@ -222,6 +222,7 @@ personnel  CRUD /personnel/org-units ; CRUD /personnel/employees ; POST /org-uni
 | v1.0.21 | 会计账簿归档包的总封面、科目或月份子封面及凭证打印页，均在单位名称处叠加 22×22 mm 财务专用章；在线预览与 ZIP 使用同一 PDF 生成逻辑，未上传印章时保留原版式 |
 | v1.0.22 | 会计账簿页面将独立 Excel 导出、盖章 PDF 预览/下载、凭证附件归档打包与归档记录反查整合到一个入口；单独导出保持现有文件格式与后端接口，归档打包仍保存编号和不可变 ZIP |
 | v1.0.23 | 左侧菜单整合为系统管理与审批管理两个入口；系统管理默认关于系统，审批管理默认审批中心，原页面作为按权限显示的子页签；旧业务链接与企业信息深链接继续可用 |
+| v1.0.24 | 流程设计从左侧独立菜单移入审批管理子页签，沿用独立 `workflow:view` 权限及 `/workflow` 深链接；审批管理默认仍为审批中心 |
 
 完整阶段记录(按提交与 Issue)见 Wiki [开发历程](https://github.com/lsgoodlionel/CW/wiki/开发历程) 与 [版本发布记录](https://github.com/lsgoodlionel/CW/wiki/版本发布记录)。
 
