@@ -178,7 +178,7 @@ export default function App() {
             <Route path="/about" element={<About />} />
             <Route path="/logs" element={<Logs />} />
             <Route path="/users" element={<UsersAdmin />} />
-            <Route path="/settings" element={<Settings />} />
+            <Route path="/settings/*" element={<Settings />} />
             <Route path="/platform" element={<PlatformAdmin />} />
             <Route path="/diagnostics" element={<Diagnostics />} />
             <Route path="*" element={<Navigate to="/" replace />} />
