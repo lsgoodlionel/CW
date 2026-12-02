@@ -24,12 +24,12 @@ from ..schemas_read import DataImportOut
 
 router = APIRouter(prefix="/api/data", tags=["data"])
 
-EXPORT_VERSION = 23
+EXPORT_VERSION = 24
 # 1-7 见历史;8:用户/角色/权限;9:费用申请 + 附件多归属(扁平附件表)
 # 10:企业信息导出全部字段;11:合同管理 + 税务申报记录(含其附件归属)
 # 21:多租户——导出租户与成员关系,并在租户上下文下按租户作用域导出
 # 22:凭证 required_attachment_kinds(必需附件类型)纳入备份;租户订阅字段(plan 等)可选携带
-SUPPORTED_VERSIONS = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23}
+SUPPORTED_VERSIONS = set(range(1, 25))
 
 
 def _json_safe(v):
@@ -107,6 +107,11 @@ def build_backup_zip(db: Session) -> bytes:
         "tenant_id": scope_tid,
         "tenant_name": scope_tenant_name,
         "company": _company_dict(company),
+        "company_seals": [
+            {"kind": seal.kind, "sha256": seal.sha256,
+             "file": f"seals/{seal.tenant_id}/{seal.kind}.png", "tenant_id": seal.tenant_id}
+            for seal in db.scalars(select(models.CompanySeal)).all()
+        ],
         "accounts": [
             {"code": a.code, "name": a.name, "category": a.category,
              "direction": a.direction, "is_active": a.is_active}
@@ -374,6 +379,8 @@ def build_backup_zip(db: Session) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("data.json", json.dumps(payload, ensure_ascii=False, indent=2))
+        for seal in db.scalars(select(models.CompanySeal)).all():
+            zf.writestr(f"seals/{seal.tenant_id}/{seal.kind}.png", seal.image_data)
         for arc_name, src in file_map:
             zf.write(src, arc_name)
     buffer.seek(0)
@@ -471,6 +478,7 @@ def _restore(db: Session, zf: zipfile.ZipFile, payload: dict) -> dict:
     db.execute(delete(models.ExpenseApplication))
     db.execute(delete(models.Voucher))
     db.execute(delete(models.ArchiveExportRecord))
+    db.execute(delete(models.CompanySeal))
     db.execute(delete(models.Contract))
     db.execute(delete(models.TaxFiling))
     db.execute(delete(models.TaxAdjustment))
@@ -510,6 +518,21 @@ def _restore(db: Session, zf: zipfile.ZipFile, payload: dict) -> dict:
     for key, value in (payload.get("company") or {}).items():
         if hasattr(company, key):
             setattr(company, key, value)
+
+    # 印章随整站/租户备份恢复；校验摘要并强制映射到当前租户，防止跨租户写入。
+    from ..seals import SEAL_KINDS, digest
+    for item in payload.get("company_seals", []):
+        if item.get("kind") not in SEAL_KINDS:
+            raise HTTPException(status_code=400, detail="备份印章类型无效")
+        member = _find_member(zf, item.get("file", ""))
+        if member is None:
+            raise HTTPException(status_code=400, detail="备份缺少印章图片")
+        content = zf.read(member)
+        if digest(content) != item.get("sha256"):
+            raise HTTPException(status_code=400, detail="备份印章校验失败")
+        db.add(models.CompanySeal(kind=item["kind"], image_data=content,
+                                  sha256=item["sha256"],
+                                  tenant_id=scope_tid or item.get("tenant_id") or 1))
 
     # 2b. 租户(保留原 id,使业务数据 tenant_id 与成员关系可对齐)
     from ..config import DEFAULT_TENANT_ID
