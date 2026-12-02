@@ -48,6 +48,7 @@ interface MenuItemDef {
 
 const APPROVAL_PAGES: MenuItemDef[] = [
   { key: '/approvals', icon: <AuditOutlined />, label: '审批中心', module: 'approval' },
+  { key: '/workflow', icon: <PartitionOutlined />, label: '流程设计', module: 'workflow' },
   { key: '/expense-apply', icon: <FileDoneOutlined />, label: '费用申请', module: 'expense_apply' },
   { key: '/expense', icon: <SolutionOutlined />, label: '费用报销', module: 'expense' },
 ]
@@ -69,7 +70,6 @@ const MENU: MenuItemDef[] = [
   { key: '/accounts', icon: <ProfileOutlined />, label: '会计科目', module: 'account' },
   { key: '/ledgers', icon: <BookOutlined />, label: '会计账簿', module: 'ledger' },
   { key: '/reports', icon: <BarChartOutlined />, label: '财务报表', module: 'report' },
-  { key: '/workflow', icon: <PartitionOutlined />, label: '流程设计', module: 'workflow' },
   { key: '/approval-management', icon: <AuditOutlined />, label: '审批管理', module: '' },
   { key: '/contracts', icon: <FileProtectOutlined />, label: '合同管理', module: 'contract' },
   { key: '/tax', icon: <CalculatorOutlined />, label: '税务管理', module: 'tax' },

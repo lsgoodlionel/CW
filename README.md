@@ -275,12 +275,11 @@
 | `/ledgers` | 会计账簿 | 六类账簿查看与导出 |
 | `/reports` | 财务报表 | 官方三表 + 科目汇总预览,按外部报送模板导出 Excel |
 | `/system` | 系统管理 | 默认关于系统；子页签含操作日志、用户与权限、企业信息，以及按权限显示的平台管理、运行诊断 |
-| `/approval-management` | 审批管理 | 默认审批中心；子页签含费用申请、费用报销，按权限显示 |
+| `/approval-management` | 审批管理 | 默认审批中心；子页签含流程设计、费用申请、费用报销，按权限显示 |
 | `/contracts` | 合同管理 | 合同录入、附件、关联凭证、提交审批 |
 | `/tax` | 税务管理 | 税种申报记录、附件、企业所得税报表 |
-| `/workflow` | 流程设计 | 设计审批流程 |
 
-原页面地址 `/about`、`/logs`、`/users`、`/settings/*`、`/platform`、`/diagnostics`、`/approvals`、`/expense-apply`、`/expense` 仍可直接打开，并自动显示所属管理页的子页签。
+原页面地址 `/about`、`/logs`、`/users`、`/settings/*`、`/platform`、`/diagnostics`、`/approvals`、`/workflow`、`/expense-apply`、`/expense` 仍可直接打开，并自动显示所属管理页的子页签。
 | `/login` · `/register` | 登录 / 注册 | 登录(选租户)、访客自助注册(SaaS)、首登设置超管 |
 
 ---
